@@ -11,5 +11,16 @@ return {
     ["Game over."]                         = { fr = "Partie terminée.", es = "Fin de la partida.", de = "Spiel vorbei." },
     ["BOOM! Game over."]                   = { fr = "BOOM ! Partie terminée.", es = "¡BOOM! Fin de la partida.", de = "BOOM! Spiel vorbei." },
     ["Classic mine-sweeping game. Reveal all safe cells without triggering a mine."] = { fr = "Jeu de démineur classique. Révélez toutes les cases sûres sans déclencher de mine.", es = "Juego clásico de buscaminas. Revela todas las casillas seguras sin activar una mina.", de = "Klassisches Minensuchspiel. Decke alle sicheren Felder auf, ohne eine Mine auszulösen." },
+    -- Board variants (shared with other plugins that offer them).
+    ["Board"]     = { fr = "Plateau", es = "Tablero", de = "Brett" },
+    ["Board: %1"] = { fr = "Plateau : %1", es = "Tablero: %1", de = "Brett: %1" },
+    ["Square"]    = { fr = "Carré", es = "Cuadrado", de = "Quadrat" },
+    ["Square, connected edges"]   = { fr = "Carré, bords reliés", es = "Cuadrado, bordes unidos", de = "Quadrat, verbundene Ränder" },
+    ["Cross"]     = { fr = "Croix", es = "Cruz", de = "Kreuz" },
+    ["Ring"]      = { fr = "Anneau", es = "Anillo", de = "Ring" },
+    ["Diamond"]   = { fr = "Losange", es = "Rombo", de = "Raute" },
+    ["Hexagons"]  = { fr = "Hexagones", es = "Hexágonos", de = "Sechsecke" },
+    ["Hexagons, connected edges"] = { fr = "Hexagones, bords reliés", es = "Hexágonos, bordes unidos", de = "Sechsecke, verbundene Ränder" },
+    ["Hexagon"]   = { fr = "Hexagone", es = "Hexágono", de = "Sechseck" },
     ["Minesweeper"] = { fr = "Démineur", es = "Buscaminas", de = "Minesweeper" },
 }

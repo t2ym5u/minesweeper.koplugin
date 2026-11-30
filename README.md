@@ -20,6 +20,8 @@ and clear the board.
 ## Features
 
 - **Three presets** — Beginner (9×9, 10 mines), Intermediate (16×16, 40 mines), Expert (20×16, 70 mines)
+- **Eight boards** — square, hexagons (six neighbours), square or hexagons with
+  connected edges (the board wraps round), and cross, ring, diamond and hexagon shapes
 - **No guessing** — every game can be cleared by deduction alone from the first tap
 - **Hint** — two taps: the first says which cell is about to give, the second acts on it
 - **Safe first tap** — the first cell tapped and its neighbours are always mine-free (mines placed afterwards)

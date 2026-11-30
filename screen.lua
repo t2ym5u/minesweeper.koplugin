@@ -32,7 +32,7 @@ Minesweeper — Rules
 
 Uncover all safe cells without detonating a mine.
 
-Each uncovered cell shows the count of mines among its up-to-8 neighbouring cells.
+Each uncovered cell shows the count of mines among its up-to-8 neighbouring cells (6 on hexagons).
 A cell showing 0 is safe and automatically expands to reveal its neighbours.
 Tap a cell to uncover it. Long-press a cell (or tap it with Flag mode on) to flag a suspected mine; do it again to remove the flag.
 Tap an uncovered number that has as many flags around it as its value to uncover its other neighbours at once.
@@ -40,6 +40,8 @@ The first tap is always safe — mines are placed after it.
 No guessing is ever needed: from the first tap, the numbers and the mine counter are always enough to find the next safe cell or mine.
 
 Win by uncovering every non-mine cell.
+
+Other boards (menu, Board): hexagons, connected edges (dashed frame: a cell on an edge also touches the cells facing it on the opposite edge), and cross, ring, diamond and hexagon shapes. Every board keeps the same density of mines and never needs a guess.
 ]])
 
 local GAME_RULES_FR = [[
@@ -47,7 +49,7 @@ Démineur — Règles
 
 Découvrez toutes les cases sûres sans faire exploser une mine.
 
-Chaque case découverte affiche le nombre de mines parmi ses 8 cases voisines.
+Chaque case découverte affiche le nombre de mines parmi ses 8 cases voisines (6 sur les hexagones).
 Une case affichant 0 est sûre et révèle automatiquement ses voisines.
 Appuyez sur une case pour la découvrir. Appui long sur une case (ou appui en mode Drapeau) pour marquer une mine suspectée ; recommencez pour retirer le drapeau.
 Appuyez sur un chiffre découvert entouré d'autant de drapeaux que sa valeur pour découvrir d'un coup ses autres voisines.
@@ -55,9 +57,23 @@ Le premier appui est toujours sûr — les mines sont placées après.
 Vous n'avez jamais besoin de deviner : dès le premier appui, les chiffres et le compteur de mines suffisent toujours à trouver la prochaine case sûre ou la prochaine mine.
 
 Gagnez en découvrant toutes les cases sans mine.
+
+Autres plateaux (menu, Plateau) : hexagones, bords reliés (cadre en pointillés : une case du bord touche aussi celles qui lui font face sur le bord opposé), et formes en croix, anneau, losange et hexagone. Chaque plateau garde la même densité de mines et ne demande jamais de deviner.
 ]]
 
 local MinesweeperScreen = ScreenBase:extend{}
+
+-- Menu labels of the board variants (MinesweeperBoard.VARIANTS ids).
+local VARIANT_LABELS = {
+    square      = _("Square"),
+    square_wrap = _("Square, connected edges"),
+    cross       = _("Cross"),
+    ring        = _("Ring"),
+    diamond     = _("Diamond"),
+    hex         = _("Hexagons"),
+    hex_wrap    = _("Hexagons, connected edges"),
+    hexagon     = _("Hexagon"),
+}
 
 -- ---------------------------------------------------------------------------
 -- Lifecycle
@@ -65,12 +81,20 @@ local MinesweeperScreen = ScreenBase:extend{}
 
 function MinesweeperScreen:init()
     local state  = self.plugin:loadState()
-    self.board   = MinesweeperBoard:new{ preset = self.plugin:getSetting("preset", "beginner") }
+    self.board   = self:newBoard()
     if not self.board:load(state) then
         -- default board already ready from :new
     end
     self.flag_mode = false
     ScreenBase.init(self)
+end
+
+-- An empty board of the preset and variant chosen in the menu.
+function MinesweeperScreen:newBoard()
+    return MinesweeperBoard:new{
+        preset  = self.plugin:getSetting("preset", "beginner"),
+        variant = self.plugin:getSetting("variant", "square"),
+    }
 end
 
 function MinesweeperScreen:serializeState()
@@ -90,6 +114,8 @@ function MinesweeperScreen:buildLayout()
             { text = _("New game"), callback = function() self:onNewGame() end },
             { text = T(_("Difficulty: %1"), self:getPresetLabel()),
               callback = function() self:openPresetMenu() end },
+            { text = T(_("Board: %1"), VARIANT_LABELS[self.board.variant]),
+              callback = function() self:openVariantMenu() end },
             self:makeRulesButtonConfig(GAME_RULES_EN, GAME_RULES_FR),
         }
     end)
@@ -113,13 +139,12 @@ function MinesweeperScreen:buildLayout()
     -- The widget draws its own thick outer border, so the frame only pads.
     local frame_pad = Size.padding.large
     local budget_w, budget_h = self:getBoardBudget(title_bar, controls)
-    self.board_widget = MinesweeperBoardWidget:new{
-        board            = self.board,
+    self.board_widget = MinesweeperBoardWidget.forBoard(self.board, {
         max_width        = math.max(budget_w - 2 * frame_pad, 80),
         max_height       = math.max(budget_h - 2 * frame_pad, 80),
         cellTapCallback  = function(r, c) self:onCellTap(r, c) end,
         cellHoldCallback = function(r, c) self:onCellHold(r, c) end,
-    }
+    })
     local board_frame = FrameContainer:new{
         padding    = frame_pad,
         margin     = 0,
@@ -193,8 +218,7 @@ end
 -- ---------------------------------------------------------------------------
 
 function MinesweeperScreen:onNewGame()
-    local preset = self.plugin:getSetting("preset", "beginner")
-    self.board   = MinesweeperBoard:new{ preset = preset }
+    self.board   = self:newBoard()
     self.flag_mode = false
     self.plugin:saveState(self.board:serialize())
     self:buildLayout()
@@ -265,6 +289,23 @@ function MinesweeperScreen:openPresetMenu()
     }
 end
 
+function MinesweeperScreen:openVariantMenu()
+    local items = {}
+    for _, v in ipairs(MinesweeperBoard.VARIANTS) do
+        items[#items + 1] = { id = v.id, text = VARIANT_LABELS[v.id] }
+    end
+    MenuHelper.openPickerMenu{
+        title      = _("Board"),
+        items      = items,
+        current_id = self.board.variant,
+        parent     = self,
+        on_select  = function(id)
+            self.plugin:saveSetting("variant", id)
+            self:onNewGame()
+        end,
+    }
+end
+
 -- ---------------------------------------------------------------------------
 -- Status bar
 -- ---------------------------------------------------------------------------
@@ -280,8 +321,10 @@ function MinesweeperScreen:updateStatus(msg)
     else
         -- Flag mode is shown on its own button, so it isn't repeated here.
         local b = self.board
-        status = self:joinStatus(T("%1\xC3\x97%2", b.cols, b.rows),
-            self:getPresetLabel(),
+        status = self:joinStatus(
+            b.variant == "square" and T("%1\xC3\x97%2", b.cols, b.rows) or VARIANT_LABELS[b.variant],
+            -- One row only: a variant's name replaces the difficulty.
+            b.variant == "square" and self:getPresetLabel() or nil,
             T(_("Mines: %1"), b:getRemainingMines()),
             T(_("Time: %1"), b.timer:format()))
     end

@@ -1,10 +1,16 @@
 -- ---------------------------------------------------------------------------
 -- mine_gen.lua -- no-guess mine layouts.
 --
--- MineGen.generate(rows, cols, total, safe_r, safe_c) returns a layout
+-- MineGen.generate(rows, cols, total, safe_r, safe_c, on_progress, topo)
+-- returns a layout
 -- (flat array, index (r-1)*cols+c, true = mine) that a no-trial solver clears
 -- entirely from the first tap at (safe_r, safe_c). The tapped cell and its
 -- neighbours are always mine-free, so the first tap opens an area.
+--
+-- `topo` (optional) is a game-common grid_topology: which cells touch which
+-- (hexagons, connected edges) and which cells exist (shaped boards). Without
+-- it the board is the classic rows×cols rectangle with 8 neighbours. Cells
+-- a shaped board leaves out are never mines and count as open from the start.
 --
 -- The solver only uses what a player sees -- the numbers and the mine
 -- counter -- and only direct deductions, never "suppose X, find a
@@ -32,10 +38,25 @@ local MineGen = {
     MAX_STARTS  = 20,    -- random starts before giving up
 }
 
-local floor, random = math.floor, math.random
+local random = math.random
 
-local function buildNeighbours(rows, cols)
+local function buildNeighbours(rows, cols, topo)
     local nb = {}
+    if topo then
+        for r = 1, rows do
+            for c = 1, cols do
+                local l = {}
+                if topo:has(r, c) then
+                    for _, p in ipairs(topo:neighbours(r, c)) do
+                        l[#l + 1] = (p.r - 1) * cols + p.c
+                    end
+                    table.sort(l)
+                end
+                nb[(r - 1) * cols + c] = l
+            end
+        end
+        return nb
+    end
     for r = 1, rows do
         for c = 1, cols do
             local l = {}
@@ -56,18 +77,48 @@ local function buildNeighbours(rows, cols)
 end
 
 -- status: 0 hidden, 1 open, 2 known mine
-local function newState(rows, cols, total, mine, start)
+-- Cells sharing at least one neighbour with i (i excluded), ascending: the
+-- numbers whose hidden cells can overlap. On the classic board that is the
+-- 5x5 window around i, in the row-major order the solver always used.
+local function buildNear(n, nb)
+    local near = {}
+    for i = 1, n do
+        local seen, l = {}, {}
+        for _, a in ipairs(nb[i]) do
+            for _, j in ipairs(nb[a]) do
+                if j ~= i and not seen[j] then seen[j] = true; l[#l + 1] = j end
+            end
+            -- Neighbours of i share i itself only when they touch each other;
+            -- the old 5x5 window included them anyway: keep them all.
+            if a ~= i and not seen[a] then seen[a] = true; l[#l + 1] = a end
+        end
+        table.sort(l)
+        near[i] = l
+    end
+    return near
+end
+
+local function newState(rows, cols, total, mine, start, topo)
     local n = rows * cols
-    local nb = buildNeighbours(rows, cols)
+    local nb = buildNeighbours(rows, cols, topo)
     local cnt = {}
     for i = 1, n do
         local k = 0
         for _, j in ipairs(nb[i]) do if mine[j] then k = k + 1 end end
         cnt[i] = k
     end
+    local void = {}
+    if topo then
+        for r = 1, rows do
+            for c = 1, cols do
+                if not topo:has(r, c) then void[(r - 1) * cols + c] = true end
+            end
+        end
+    end
     local S = {
         rows = rows, cols = cols, n = n, total = total, start = start,
-        nb = nb, mine = mine, cnt = cnt, status = {},
+        nb = nb, near = buildNear(n, nb), void = void,
+        mine = mine, cnt = cnt, status = {},
         stampA = {}, stampB = {}, stamp = 0,
     }
     return S
@@ -106,8 +157,8 @@ local function open(S, i)
 end
 
 local function restart(S)
-    local st = S.status
-    for i = 1, S.n do st[i] = 0 end
+    local st, void = S.status, S.void
+    for i = 1, S.n do st[i] = void[i] and 1 or 0 end
     open(S, S.start)
 end
 
@@ -146,7 +197,7 @@ end
 -- Runs the solver from the current status. Returns true when every safe cell
 -- is open, false when stuck.
 local function solve(S)
-    local st, cols, rows = S.status, S.cols, S.rows
+    local st = S.status
     local stampA, stampB = S.stampA, S.stampB
     local progress
     local function settle(cells, as_mine, skip)
@@ -174,52 +225,44 @@ local function solve(S)
                 S.stamp = S.stamp + 1
                 local sa = S.stamp
                 for _, j in ipairs(A.cells) do stampA[j] = sa end
-                local ar = floor((A.center - 1) / cols) + 1
-                local ac = A.center - (ar - 1) * cols
-                for dr = -2, 2 do
-                    local br = ar + dr
-                    if br >= 1 and br <= rows then
-                        for dc = -2, 2 do
-                            local bc = ac + dc
-                            local B = (bc >= 1 and bc <= cols) and at[(br - 1) * cols + bc]
-                            if B and B ~= A then
-                                local inter = 0
-                                for _, j in ipairs(B.cells) do
-                                    if stampA[j] == sa then inter = inter + 1 end
-                                end
-                                if inter > 0 then
-                                    local aOnly = #A.cells - inter
-                                    local bOnly = #B.cells - inter
-                                    local lo = math.max(0, A.need - aOnly, B.need - bOnly)
-                                    local hi = math.min(inter, A.need, B.need)
-                                    if lo == hi then
-                                        local ma, mb = A.need - lo, B.need - lo
-                                        local doA = aOnly > 0 and (ma == 0 or ma == aOnly)
-                                        local doB = bOnly > 0 and (mb == 0 or mb == bOnly)
-                                        local doI = lo == 0 or lo == inter
-                                        if doA or doB or doI then
-                                            S.stamp = S.stamp + 1
-                                            local sb = S.stamp
-                                            for _, j in ipairs(B.cells) do stampB[j] = sb end
-                                            for _, j in ipairs(A.cells) do
-                                                if st[j] == 0 then
-                                                    local inB = stampB[j] == sb
-                                                    if inB and doI then
-                                                        if lo == 0 then open(S, j) else st[j] = 2 end
-                                                        progress = true
-                                                    elseif not inB and doA then
-                                                        if ma == 0 then open(S, j) else st[j] = 2 end
-                                                        progress = true
-                                                    end
-                                                end
+                for _, bi in ipairs(S.near[A.center]) do
+                    local B = at[bi]
+                    if B and B ~= A then
+                        local inter = 0
+                        for _, j in ipairs(B.cells) do
+                            if stampA[j] == sa then inter = inter + 1 end
+                        end
+                        if inter > 0 then
+                            local aOnly = #A.cells - inter
+                            local bOnly = #B.cells - inter
+                            local lo = math.max(0, A.need - aOnly, B.need - bOnly)
+                            local hi = math.min(inter, A.need, B.need)
+                            if lo == hi then
+                                local ma, mb = A.need - lo, B.need - lo
+                                local doA = aOnly > 0 and (ma == 0 or ma == aOnly)
+                                local doB = bOnly > 0 and (mb == 0 or mb == bOnly)
+                                local doI = lo == 0 or lo == inter
+                                if doA or doB or doI then
+                                    S.stamp = S.stamp + 1
+                                    local sb = S.stamp
+                                    for _, j in ipairs(B.cells) do stampB[j] = sb end
+                                    for _, j in ipairs(A.cells) do
+                                        if st[j] == 0 then
+                                            local inB = stampB[j] == sb
+                                            if inB and doI then
+                                                if lo == 0 then open(S, j) else st[j] = 2 end
+                                                progress = true
+                                            elseif not inB and doA then
+                                                if ma == 0 then open(S, j) else st[j] = 2 end
+                                                progress = true
                                             end
-                                            if doB then
-                                                for _, j in ipairs(B.cells) do
-                                                    if st[j] == 0 and stampA[j] ~= sa then
-                                                        if mb == 0 then open(S, j) else st[j] = 2 end
-                                                        progress = true
-                                                    end
-                                                end
+                                        end
+                                    end
+                                    if doB then
+                                        for _, j in ipairs(B.cells) do
+                                            if st[j] == 0 and stampA[j] ~= sa then
+                                                if mb == 0 then open(S, j) else st[j] = 2 end
+                                                progress = true
                                             end
                                         end
                                     end
@@ -323,15 +366,26 @@ local function perturb(S)
     return true
 end
 
-local function randomLayout(rows, cols, total, safe_r, safe_c)
+local function randomLayout(rows, cols, total, safe_r, safe_c, topo)
     local mine, candidates = {}, {}
+    local safe = {}
+    if topo then
+        safe[(safe_r - 1) * cols + safe_c] = true
+        for _, p in ipairs(topo:neighbours(safe_r, safe_c)) do
+            safe[(p.r - 1) * cols + p.c] = true
+        end
+    end
     for r = 1, rows do
         for c = 1, cols do
             local i = (r - 1) * cols + c
             mine[i] = false
-            if math.abs(r - safe_r) > 1 or math.abs(c - safe_c) > 1 then
-                candidates[#candidates + 1] = i
+            local free
+            if topo then
+                free = topo:has(r, c) and not safe[i]
+            else
+                free = math.abs(r - safe_r) > 1 or math.abs(c - safe_c) > 1
             end
+            if free then candidates[#candidates + 1] = i end
         end
     end
     total = math.min(total, #candidates)
@@ -345,15 +399,15 @@ end
 
 -- Returns mine (flat array), ok (true = proved no-guess), stats.
 -- on_progress(fraction), optional, is called as the work goes.
-function MineGen.generate(rows, cols, total, safe_r, safe_c, on_progress)
+function MineGen.generate(rows, cols, total, safe_r, safe_c, on_progress, topo)
     local start = (safe_r - 1) * cols + safe_c
     local stats = { starts = 0, perturbs = 0 }
     local mine, S
     local budget = MineGen.MAX_STARTS * MineGen.MAX_PERTURB
     for _ = 1, MineGen.MAX_STARTS do
         stats.starts = stats.starts + 1
-        mine, total = randomLayout(rows, cols, total, safe_r, safe_c)
-        S = newState(rows, cols, total, mine, start)
+        mine, total = randomLayout(rows, cols, total, safe_r, safe_c, topo)
+        S = newState(rows, cols, total, mine, start, topo)
         restart(S)
         local changes = 0
         while true do
@@ -375,10 +429,10 @@ end
 -- Exposed for the specs: does the no-trial solver clear `mine` (flat array)
 -- from the tap at (r, c)? Also returns the solver's final status array
 -- (0 hidden, 1 open, 2 known mine).
-function MineGen.isNoGuess(rows, cols, total, mine, r, c)
+function MineGen.isNoGuess(rows, cols, total, mine, r, c, topo)
     local copy = {}
     for i = 1, rows * cols do copy[i] = mine[i] and true or false end
-    local S = newState(rows, cols, total, copy, (r - 1) * cols + c)
+    local S = newState(rows, cols, total, copy, (r - 1) * cols + c, topo)
     if copy[S.start] then return false, S.status end
     restart(S)
     return solve(S), S.status

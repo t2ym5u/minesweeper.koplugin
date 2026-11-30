@@ -10,6 +10,7 @@ end
 local grid_utils = lrequire("common/grid_utils")
 local Timer      = lrequire("common/timer")
 local Hint       = require("hint")
+local Topology   = require("grid_topology")
 
 local emptyGrid     = grid_utils.emptyGrid
 local emptyBoolGrid = grid_utils.emptyBoolGrid
@@ -28,6 +29,26 @@ local PRESETS = {
 }
 local PRESET_ORDER = { "beginner", "intermediate", "expert" }
 
+-- Board variants, in menu order: the grid (8 neighbours on squares, 6 on
+-- hexagons), connected edges (a cell on an edge touches the cells facing it
+-- on the opposite edge), and shapes that leave some cells out. A shaped
+-- board scales its mine count to the cells it keeps. A hexagonal board
+-- with connected edges needs an even number of rows: Beginner gets a tenth.
+local VARIANTS = {
+    { id = "square",      kind = "king", shape = "rectangle", wrap = false },
+    { id = "square_wrap", kind = "king", shape = "rectangle", wrap = true },
+    { id = "cross",       kind = "king", shape = "cross",     wrap = false },
+    { id = "ring",        kind = "king", shape = "ring",      wrap = false },
+    { id = "diamond",     kind = "king", shape = "diamond",   wrap = false },
+    { id = "hex",         kind = "hex",  shape = "rectangle", wrap = false },
+    { id = "hex_wrap",    kind = "hex",  shape = "rectangle", wrap = true },
+    { id = "hexagon",     kind = "hex",  shape = "hexagon",   wrap = false },
+}
+-- Radius of the hexagon board per preset: 61, 169 and 271 cells.
+local HEXAGON_RADIUS = { beginner = 4, intermediate = 7, expert = 9 }
+local VARIANT_BY_ID = {}
+for _, v in ipairs(VARIANTS) do VARIANT_BY_ID[v.id] = v end
+
 -- ---------------------------------------------------------------------------
 -- MinesweeperBoard
 -- ---------------------------------------------------------------------------
@@ -44,6 +65,7 @@ function MinesweeperBoard:new(opts)
         cols        = cfg.cols,
         mine_count  = cfg.mines,
         preset      = preset,
+        variant     = VARIANT_BY_ID[opts.variant or ""] and opts.variant or "square",
         mines       = nil,
         counts      = nil,
         state       = nil,
@@ -53,8 +75,51 @@ function MinesweeperBoard:new(opts)
         flags_placed = 0,
         timer       = Timer:new(),
     }, self)
+    local v = VARIANT_BY_ID[obj.variant]
+    if v.kind == "hex" and v.wrap and obj.rows % 2 == 1 then
+        obj.rows = obj.rows + 1
+    elseif v.shape == "hexagon" then
+        -- A hexagon of radius R fills a (2R+1)-sided square.
+        local R = HEXAGON_RADIUS[preset] or HEXAGON_RADIUS.beginner
+        obj.rows, obj.cols = 2 * R + 1, 2 * R + 1
+    end
+    obj:_buildTopology()
+    if obj.variant ~= "square" then
+        -- Same density of mines on the cells the shape keeps.
+        local cells = obj.topo:count()
+        obj.mine_count = math.floor(cfg.mines * cells / (cfg.rows * cfg.cols) + 0.5)
+    end
     obj:_reset()
     return obj
+end
+
+-- The topology of the board's variant, and each cell's neighbour list.
+function MinesweeperBoard:_buildTopology()
+    local v = VARIANT_BY_ID[self.variant] or VARIANTS[1]
+    self.topo = Topology.new{
+        kind = v.kind, rows = self.rows, cols = self.cols, wrap = v.wrap,
+        mask = Topology.shapeMask(v.shape, self.rows, self.cols),
+    }
+    self.grid = v.kind == "hex" and "hex" or "square"
+    self.wrap = v.wrap
+    self._nb = {}
+end
+
+-- Whether (r, c) is a cell of the board (false for the holes of a shape).
+function MinesweeperBoard:hasCell(r, c)
+    return self.topo:has(r, c)
+end
+
+-- Neighbours of (r, c) as a list of { r, c } (cached).
+function MinesweeperBoard:neighbours(r, c)
+    local i = (r - 1) * self.cols + c
+    local l = self._nb[i]
+    if not l then
+        l = {}
+        for _, p in ipairs(self.topo:neighbours(r, c)) do l[#l + 1] = { p.r, p.c } end
+        self._nb[i] = l
+    end
+    return l
 end
 
 function MinesweeperBoard:_reset()
@@ -62,6 +127,12 @@ function MinesweeperBoard:_reset()
     self.mines       = emptyBoolGrid(cols, rows)
     self.counts      = emptyGrid(cols, rows)
     self.state       = emptyGrid(cols, rows)
+    -- The holes of a shaped board count as open from the start.
+    for r = 1, rows do
+        for c = 1, cols do
+            if not self:hasCell(r, c) then self.state[r][c] = STATE_REVEALED end
+        end
+    end
     self.started     = false
     self.game_over   = false
     self.win         = false
@@ -75,7 +146,8 @@ end
 function MinesweeperBoard:_placeMines(safe_r, safe_c)
     local rows, cols = self.rows, self.cols
     local MineGen = lrequire("mine_gen")
-    local layout = MineGen.generate(rows, cols, self.mine_count, safe_r, safe_c)
+    local topo = self.variant ~= "square" and self.topo or nil
+    local layout = MineGen.generate(rows, cols, self.mine_count, safe_r, safe_c, nil, topo)
     for r = 1, rows do
         for c = 1, cols do
             self.mines[r][c] = layout[(r - 1) * cols + c] and true or false
@@ -85,16 +157,10 @@ function MinesweeperBoard:_placeMines(safe_r, safe_c)
     -- Compute neighbour counts
     for r = 1, rows do
         for c = 1, cols do
-            if not self.mines[r][c] then
+            if not self.mines[r][c] and self:hasCell(r, c) then
                 local cnt = 0
-                for dr = -1, 1 do
-                    for dc = -1, 1 do
-                        local nr, nc = r + dr, c + dc
-                        if nr >= 1 and nr <= rows and nc >= 1 and nc <= cols
-                                and self.mines[nr][nc] then
-                            cnt = cnt + 1
-                        end
-                    end
+                for _, p in ipairs(self:neighbours(r, c)) do
+                    if self.mines[p[1]][p[2]] then cnt = cnt + 1 end
                 end
                 self.counts[r][c] = cnt
             end
@@ -104,22 +170,17 @@ end
 
 -- BFS flood-fill reveal for zero-count cells
 function MinesweeperBoard:_floodReveal(r0, c0)
-    local rows, cols = self.rows, self.cols
     local queue = { { r0, c0 } }
     local head  = 1
     while head <= #queue do
         local r, c = queue[head][1], queue[head][2]
         head = head + 1
-        for dr = -1, 1 do
-            for dc = -1, 1 do
-                local nr, nc = r + dr, c + dc
-                if nr >= 1 and nr <= rows and nc >= 1 and nc <= cols
-                        and self.state[nr][nc] == STATE_HIDDEN
-                        and not self.mines[nr][nc] then
-                    self.state[nr][nc] = STATE_REVEALED
-                    if self.counts[nr][nc] == 0 then
-                        queue[#queue + 1] = { nr, nc }
-                    end
+        for _, p in ipairs(self:neighbours(r, c)) do
+            local nr, nc = p[1], p[2]
+            if self.state[nr][nc] == STATE_HIDDEN and not self.mines[nr][nc] then
+                self.state[nr][nc] = STATE_REVEALED
+                if self.counts[nr][nc] == 0 then
+                    queue[#queue + 1] = { nr, nc }
                 end
             end
         end
@@ -178,28 +239,17 @@ function MinesweeperBoard:chord(r, c)
     local cnt = self.counts[r][c]
     if cnt == 0 then return "noop" end
 
-    local rows, cols = self.rows, self.cols
     local adj_flags = 0
-    for dr = -1, 1 do
-        for dc = -1, 1 do
-            local nr, nc = r + dr, c + dc
-            if nr >= 1 and nr <= rows and nc >= 1 and nc <= cols
-                    and self.state[nr][nc] == STATE_FLAGGED then
-                adj_flags = adj_flags + 1
-            end
-        end
+    for _, p in ipairs(self:neighbours(r, c)) do
+        if self.state[p[1]][p[2]] == STATE_FLAGGED then adj_flags = adj_flags + 1 end
     end
     if adj_flags ~= cnt then return "noop" end
 
     local hit_mine = false
-    for dr = -1, 1 do
-        for dc = -1, 1 do
-            local nr, nc = r + dr, c + dc
-            if nr >= 1 and nr <= rows and nc >= 1 and nc <= cols
-                    and self.state[nr][nc] == STATE_HIDDEN then
-                local res = self:reveal(nr, nc)
-                if res == "mine" then hit_mine = true end
-            end
+    for _, p in ipairs(self:neighbours(r, c)) do
+        if self.state[p[1]][p[2]] == STATE_HIDDEN then
+            local res = self:reveal(p[1], p[2])
+            if res == "mine" then hit_mine = true end
         end
     end
     return hit_mine and "mine" or "ok"
@@ -250,6 +300,7 @@ function MinesweeperBoard:serialize()
         cols         = cols,
         mine_count   = self.mine_count,
         preset       = self.preset,
+        variant      = self.variant,
         mines        = mines_out,
         counts       = counts_out,
         state        = state_out,
@@ -268,6 +319,9 @@ function MinesweeperBoard:load(data)
     self.cols        = cols
     self.mine_count  = data.mine_count or 10
     self.preset      = data.preset or "beginner"
+    -- Saves from before the variants have none: the classic board.
+    self.variant     = VARIANT_BY_ID[data.variant or ""] and data.variant or "square"
+    self:_buildTopology()
     -- Mines are `true`; anything else is no mine. Saves before 1.4.0 wrote
     -- the mine-free cells as 0 (copyGrid's filler), which Lua reads as true.
     self.mines       = emptyBoolGrid(cols, rows)
@@ -297,6 +351,7 @@ MinesweeperBoard.STATE_HIDDEN   = STATE_HIDDEN
 MinesweeperBoard.STATE_REVEALED = STATE_REVEALED
 MinesweeperBoard.STATE_FLAGGED  = STATE_FLAGGED
 MinesweeperBoard.PRESETS        = PRESETS
+MinesweeperBoard.VARIANTS       = VARIANTS
 -- The mines are not placed until the first cell is opened, so before that
 -- there is no solution to reason from and no hint to give -- the board would
 -- otherwise look entirely mine-free and the hint would "prove" any cell safe.

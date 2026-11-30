@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.5.0] - 2026-11-30
+
+### Added
+- Board menu: hexagons (six neighbours per cell), connected edges (a cell
+  on an edge also touches the cells facing it on the opposite edge; dashed
+  frame), and cross, ring, diamond and hexagon boards. Every variant keeps
+  the no-guess guarantee, the same density of mines, chording and Hint.
+- Needs game-common 1.21.0 (grid_topology, hex_grid, hex_widget_base).
+
+### Changed
+- The no-guess generator takes any grid topology. Classic boards are dealt
+  exactly as before (checked on 100 seeds), so the Daily Challenge is
+  unchanged.
+
 ## [1.4.5] - 2026-11-24
 
 ### Changed

@@ -197,6 +197,7 @@ function MinesweeperBoard:reveal(r, c)
         self.started = true
         self.timer:start()
     end
+    self:_startDailyClock()
 
     if self.mines[r][c] then
         self.state[r][c] = STATE_REVEALED
@@ -221,6 +222,7 @@ end
 function MinesweeperBoard:toggleFlag(r, c)
     if self.game_over or self.win then return end
     if self.state[r][c] == STATE_REVEALED then return end
+    self:_startDailyClock()
     if self.state[r][c] == STATE_HIDDEN then
         self.state[r][c] = STATE_FLAGGED
         self.flags_placed = self.flags_placed + 1
@@ -253,6 +255,41 @@ function MinesweeperBoard:chord(r, c)
         end
     end
     return hit_mine and "mine" or "ok"
+end
+
+-- ---------------------------------------------------------------------------
+-- Daily Challenge
+--
+-- Mines are normally placed after the first tap, around it, so two players
+-- never share a board. Today's board makes that first tap itself: a cell
+-- drawn from math.random (seeded by DailySeed.run), the mines placed around
+-- it by the same no-guess generator, and its area opened. Everyone starts
+-- from the same open area of the same board, and the generator's guarantee
+-- holds from there: no guess is ever needed. `day` is DailySeed.today().
+-- ---------------------------------------------------------------------------
+
+function MinesweeperBoard:startDaily(day)
+    self:_reset()
+    local r, c
+    repeat
+        r, c = math.random(self.rows), math.random(self.cols)
+    until self:hasCell(r, c)
+    self.daily       = day
+    self.daily_start = { r, c }
+    self:_placeMines(r, c)
+    self.started = true
+    self.state[r][c] = STATE_REVEALED
+    if self.counts[r][c] == 0 then self:_floodReveal(r, c) end
+    -- The clock waits for the player's first move (_startDailyClock).
+end
+
+-- A daily board was opened by startDaily, not by the player: its clock
+-- starts with the player's first reveal or flag.
+function MinesweeperBoard:_startDailyClock()
+    if self.daily and not self.clock_started then
+        self.clock_started = true
+        if not self.timer:isRunning() then self.timer:start() end
+    end
 end
 
 function MinesweeperBoard:_checkWin()
@@ -309,6 +346,12 @@ function MinesweeperBoard:serialize()
         win          = self.win,
         flags_placed = self.flags_placed,
         timer        = self.timer:serialize(),
+        daily        = self.daily,
+        daily_start  = self.daily_start,
+        clock_started = self.clock_started,
+        -- Kept so a hinted board stays "assisted" for the records once it
+        -- is put aside and resumed (the Daily Challenge).
+        hints_used   = self.hints_used,
     }
 end
 
@@ -340,6 +383,10 @@ function MinesweeperBoard:load(data)
     self.flags_placed = data.flags_placed or 0
     self.timer = Timer:new()
     if data.timer then self.timer:load(data.timer) end
+    self.daily         = tonumber(data.daily)
+    self.daily_start   = type(data.daily_start) == "table" and data.daily_start or nil
+    self.clock_started = data.clock_started and true or nil
+    self.hints_used    = tonumber(data.hints_used)
     return true
 end
 

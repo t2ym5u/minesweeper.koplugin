@@ -17,8 +17,11 @@ local VerticalSpan    = require("ui/widget/verticalspan")
 local _               = require("i18n")
 local T               = require("ffi/util").template
 
+local DailySeed           = require("daily_seed")
 local ScreenBase          = require("screen_base")
+local BoardZoom           = require("board_zoom")
 local MenuHelper          = require("menu_helper")
+local PuzzleStats         = require("puzzle_stats")
 local MinesweeperBoard    = lrequire("board")
 local MinesweeperBoardWidget = lrequire("board_widget")
 
@@ -42,6 +45,8 @@ No guessing is ever needed: from the first tap, the numbers and the mine counter
 Win by uncovering every non-mine cell.
 
 Other boards (menu, Board): hexagons, connected edges (dashed frame: a cell on an edge also touches the cells facing it on the opposite edge), and cross, ring, diamond and hexagon shapes. Every board keeps the same density of mines and never needs a guess.
+
+Daily Challenge (menu): the same board for everyone today, an Intermediate square (16×16, 40 mines) with its first area already open. Choose it again later today to go back to it as you left it.
 ]])
 
 local GAME_RULES_FR = [[
@@ -59,6 +64,8 @@ Vous n'avez jamais besoin de deviner : dès le premier appui, les chiffres et le
 Gagnez en découvrant toutes les cases sans mine.
 
 Autres plateaux (menu, Plateau) : hexagones, bords reliés (cadre en pointillés : une case du bord touche aussi celles qui lui font face sur le bord opposé), et formes en croix, anneau, losange et hexagone. Chaque plateau garde la même densité de mines et ne demande jamais de deviner.
+
+Défi du jour (menu) : le même plateau pour tout le monde aujourd'hui, un carré Intermédiaire (16×16, 40 mines) dont la première zone est déjà ouverte. Choisissez-le de nouveau plus tard dans la journée pour le retrouver tel que vous l'avez laissé.
 ]]
 
 local MinesweeperScreen = ScreenBase:extend{}
@@ -112,6 +119,7 @@ function MinesweeperScreen:buildLayout()
     local title_bar = self:buildTitleBar(_("Minesweeper"), function()
         return {
             { text = _("New game"), callback = function() self:onNewGame() end },
+            self:makeDailyButtonConfig(),
             { text = T(_("Difficulty: %1"), self:getPresetLabel()),
               callback = function() self:openPresetMenu() end },
             { text = T(_("Board: %1"), VARIANT_LABELS[self.board.variant]),
@@ -139,11 +147,25 @@ function MinesweeperScreen:buildLayout()
     -- The widget draws its own thick outer border, so the frame only pads.
     local frame_pad = Size.padding.large
     local budget_w, budget_h = self:getBoardBudget(title_bar, controls)
-    self.board_widget = MinesweeperBoardWidget.forBoard(self.board, {
-        max_width        = math.max(budget_w - 2 * frame_pad, 80),
-        max_height       = math.max(budget_h - 2 * frame_pad, 80),
-        cellTapCallback  = function(r, c) self:onCellTap(r, c) end,
-        cellHoldCallback = function(r, c) self:onCellHold(r, c) end,
+    local max_w = math.max(budget_w - 2 * frame_pad, 80)
+    local max_h = math.max(budget_h - 2 * frame_pad, 80)
+    local function makeWidget(scale)
+        return MinesweeperBoardWidget.forBoard(self.board, {
+            max_width        = math.floor(max_w * scale),
+            max_height       = math.floor(max_h * scale),
+            cellTapCallback  = function(r, c) self:onCellTap(r, c) end,
+            cellHoldCallback = function(r, c) self:onCellHold(r, c) end,
+        })
+    end
+    self.board_widget = makeWidget(1)
+    -- Intermediate and Expert have cells of 4-5 mm (hexagons even less).
+    local bw = self.board_widget
+    BoardZoom.attach(self, bw, {
+        cell   = bw.layout and 2 * bw.layout.hw or bw.cell,
+        build  = makeWidget,
+        locate = not bw.layout and function(big, r, c)
+            return big.margin + (c - 1) * big.cell, big.margin + (r - 1) * big.cell, big.cell, big.cell
+        end or nil,
     })
     local board_frame = FrameContainer:new{
         padding    = frame_pad,
@@ -218,8 +240,90 @@ end
 -- ---------------------------------------------------------------------------
 
 function MinesweeperScreen:onNewGame()
+    self:_stashDaily()
     self.board   = self:newBoard()
     self.flag_mode = false
+    self.plugin:saveState(self.board:serialize())
+    self:buildLayout()
+    UIManager:setDirty(self, function() return "ui", self.dimen end)
+end
+
+-- Records (game-common's puzzle_stats.lua): boards cleared (a mine hit is
+-- not one), best time per board and difficulty; a hint keeps it out.
+local VARIANT_MSGID = {
+    square = "Square", square_wrap = "Square, connected edges", cross = "Cross",
+    ring = "Ring", diamond = "Diamond", hex = "Hexagons",
+    hex_wrap = "Hexagons, connected edges", hexagon = "Hexagon",
+}
+
+function MinesweeperScreen:solveRecord()
+    local b = self.board
+    if not b.win or b.game_over then return nil end
+    return {
+        size  = VARIANT_MSGID[b.variant] or b.variant,
+        level = b.preset,
+        daily = b.daily and PuzzleStats.dayOfSeed(b.daily) or false,
+    }
+end
+
+-- ---------------------------------------------------------------------------
+-- Daily Challenge
+--
+-- One board for everyone today, whatever the player's own difficulty and
+-- board: the classic Intermediate square (16×16, 40 mines), dealt by
+-- MinesweeperBoard:startDaily under the daily seed, its first area already
+-- open. Today's board, once started, is never dealt again: chosen again
+-- while it is on screen, it stays; put aside for another game, it is kept
+-- in "daily_state" and comes back as it was left.
+-- ---------------------------------------------------------------------------
+
+MinesweeperScreen.DAILY_PRESET  = "intermediate"
+MinesweeperScreen.DAILY_VARIANT = "square"
+local DAILY_SLOT = "daily_state"
+
+function MinesweeperScreen:_dailyKey()
+    local plugin = self.plugin
+    return plugin.getPluginId and plugin:getPluginId() or plugin.name or "minesweeper"
+end
+
+-- Today's board, dealt afresh.
+function MinesweeperScreen:newDailyBoard(day)
+    local board = MinesweeperBoard:new{
+        preset  = MinesweeperScreen.DAILY_PRESET,
+        variant = MinesweeperScreen.DAILY_VARIANT,
+    }
+    DailySeed.run(self:_dailyKey(), function() board:startDaily(day) end)
+    return board
+end
+
+-- The board on screen is about to be replaced: today's daily is kept.
+function MinesweeperScreen:_stashDaily()
+    local b = self.board
+    if b and b.daily and b.daily == DailySeed.today() then
+        self.plugin:saveSetting(DAILY_SLOT, b:serialize())
+    end
+end
+
+function MinesweeperScreen:onDailyGame()
+    local today = DailySeed.today()
+    if self.board.daily == today then
+        self:updateStatus()
+        return
+    end
+    self:_stashDaily()
+    local board
+    local saved = self.plugin:getSetting(DAILY_SLOT)
+    if type(saved) == "table" and tonumber(saved.daily) == today then
+        board = MinesweeperBoard:new{}
+        if not board:load(saved) then board = nil end
+    end
+    self.plugin:saveSetting(DAILY_SLOT, nil)
+    -- Records: another puzzle (a resumed one is looked at afresh, so a
+    -- daily already counted is not counted again).
+    self:newPuzzle()
+    self.board = board or self:newDailyBoard(today)
+    self.flag_mode = false
+    self.hint_cell = nil
     self.plugin:saveState(self.board:serialize())
     self:buildLayout()
     UIManager:setDirty(self, function() return "ui", self.dimen end)
@@ -322,9 +426,10 @@ function MinesweeperScreen:updateStatus(msg)
         -- Flag mode is shown on its own button, so it isn't repeated here.
         local b = self.board
         status = self:joinStatus(
+            b.daily and _("Daily Challenge") or nil,
             b.variant == "square" and T("%1\xC3\x97%2", b.cols, b.rows) or VARIANT_LABELS[b.variant],
             -- One row only: a variant's name replaces the difficulty.
-            b.variant == "square" and self:getPresetLabel() or nil,
+            b.variant == "square" and not b.daily and self:getPresetLabel() or nil,
             T(_("Mines: %1"), b:getRemainingMines()),
             T(_("Time: %1"), b.timer:format()))
     end

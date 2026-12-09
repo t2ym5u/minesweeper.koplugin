@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.0] - 2026-12-09
+
+### Added
+- Zoom for the boards whose cells are under 7 mm (Intermediate and Expert,
+  squares and hexagons): title-bar menu → "Zoom in on the board" shows part
+  of the board magnified, cells about 8 mm wide; drag on the board to move
+  the view, a grey dashed edge marks where the board goes on. Taps and long
+  presses (flags) act on the cell under the finger. Hint brings its cell
+  into view. "Show the whole board" goes back; the choice is kept. Smaller
+  boards are unchanged.
+- Daily Challenge (menu, and the Dashboard's daily rotation): the same board
+  for everyone today, an Intermediate square (16×16, 40 mines) whatever your
+  own difficulty and board, with its first area already open. Like every
+  board here it never needs a guess. Chosen again later in the day, it
+  comes back as you left it, also after other games in between; solving it
+  ticks the Dashboard's Daily Challenge.
+- Records (menu → Records): boards cleared and the best time per board and
+  difficulty, the streak of days with at least one, and the best streak. A
+  puzzle finished with a hint or with the solution shown does not count.
+
+### Changed
+- Picks up game-common 1.24.0: the shared Display setting (larger text,
+  thicker grid lines, landscape controls on the left), Records and Daily
+  Challenge solves, board zoom where cells are small.
+
+
 ## [1.5.2] - 2026-12-09
 
 ### Changed
